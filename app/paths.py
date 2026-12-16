@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_PYTHON = ROOT / "runtime" / "python.exe"
 FFMPEG_DIR = ROOT / "third_party" / "ffmpeg"
+LOGS = ROOT / "logs"
 WEIGHTS = (
     ROOT
     / "models"

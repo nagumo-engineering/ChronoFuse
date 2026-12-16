@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QUrl
@@ -26,7 +27,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.paths import ROOT, VIDEO_EXTENSIONS, tool
+from app.paths import LOGS, ROOT, VIDEO_EXTENSIONS, tool
+
+# (表示ラベル, --max-long-side に渡す値). 0 はリサイズなし。
+_MAX_LONG_SIDE_OPTIONS: tuple[tuple[str, int], ...] = (
+    ("720px（標準・VRAM 8GB推奨）", 720),
+    ("540px（軽量・高速）", 540),
+    ("1080px（高精細・VRAM 12GB以上推奨）", 1080),
+    ("制限なし（オリジナル解像度・高VRAM必須）", 0),
+)
 
 _STYLE = """
 QMainWindow, QWidget { background: #1c1e22; color: #e7e4dc; }
@@ -116,6 +125,7 @@ class MainWindow(QMainWindow):
         self._index = 0
         self._phase = "待機中"
         self._frames = ""
+        self._log_path: Path | None = None
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -181,6 +191,21 @@ class MainWindow(QMainWindow):
         chunk_row.addWidget(QLabel("フレーム。前後2フレームは捨てて繋ぎます。"))
         chunk_row.addStretch(1)
         layout.addLayout(chunk_row)
+
+        side_row = QHBoxLayout()
+        side_row.addWidget(QLabel("入力上限解像度"))
+        self.max_long_side = QComboBox()
+        for label, value in _MAX_LONG_SIDE_OPTIONS:
+            self.max_long_side.addItem(label, value)
+        saved_side = str(self.settings.value("max_long_side", "720"))
+        try:
+            saved_side_value = int(saved_side)
+        except ValueError:
+            saved_side_value = 720
+        side_index = self.max_long_side.findData(saved_side_value)
+        self.max_long_side.setCurrentIndex(side_index if side_index >= 0 else 0)
+        side_row.addWidget(self.max_long_side, 1)
+        layout.addLayout(side_row)
 
         buttons = QHBoxLayout()
         self.run_button = QPushButton("実行")
@@ -259,7 +284,8 @@ class MainWindow(QMainWindow):
                 self,
                 "ChronoFuse",
                 "ffmpeg.exe と ffprobe.exe が見つかりません。\n"
-                "third_party\\ffmpeg に置くか、PATH に追加してください。",
+                "setup.bat を実行するか、third_party\\ffmpeg に置くか、\n"
+                "PATH に追加してください。",
             )
             return
         if self.fixed_dir.isChecked():
@@ -269,9 +295,11 @@ class MainWindow(QMainWindow):
                 return
             Path(folder).mkdir(parents=True, exist_ok=True)
         self.settings.setValue("chunk_size", self.chunk.currentText())
+        self.settings.setValue("max_long_side", str(self._max_long_side_value()))
         self._cancel = False
         self._index = 0
         self.log.clear()
+        self._open_run_log()
         self._set_running(True)
         self._start_current()
 
@@ -279,6 +307,7 @@ class MainWindow(QMainWindow):
         self._cancel = True
         self._phase = "中止しています"
         self._paint_status()
+        self._append("中止しています")
         if self.process is not None and self.process.state() != QProcess.NotRunning:
             self.process.kill()
 
@@ -314,6 +343,8 @@ class MainWindow(QMainWindow):
                 str(output),
                 "--chunk-size",
                 self.chunk.currentText(),
+                "--max-long-side",
+                str(self._max_long_side_value()),
             ]
         )
         env = QProcessEnvironment.systemEnvironment()
@@ -377,19 +408,24 @@ class MainWindow(QMainWindow):
         if self._cancel:
             self._phase = "中止しました"
             self._paint_status()
+            self._append("中止しました")
             self.progress.setRange(0, 1)
             self.progress.setValue(0)
             self._set_running(False)
             return
         crashed = exit_status != QProcess.NormalExit or exit_code != 0
         if crashed:
+            self._append(f"処理が失敗しました (exit={exit_code})")
             self.progress.setRange(0, 1)
             self.progress.setValue(0)
             self._set_running(False)
+            detail = self._phase
+            if self._log_path is not None:
+                detail = f"{detail}\n\nログ: {self._log_path}"
             QMessageBox.critical(
                 self,
                 "ChronoFuse",
-                f"処理が失敗しました。\n{self._phase}",
+                f"処理が失敗しました。\n{detail}",
             )
             return
         self._index += 1
@@ -399,6 +435,7 @@ class MainWindow(QMainWindow):
         self._phase = "すべての動画が完了しました"
         self._frames = ""
         self._paint_status()
+        self._append("すべての動画が完了しました")
         self._set_running(False)
 
     def _process_error(self, error: QProcess.ProcessError) -> None:
@@ -434,6 +471,7 @@ class MainWindow(QMainWindow):
         self.remove_button.setEnabled(not running)
         self.clear_button.setEnabled(not running)
         self.chunk.setEnabled(not running)
+        self.max_long_side.setEnabled(not running)
         self.browse.setEnabled(not running)
         self.same_dir.setEnabled(not running)
         self.fixed_dir.setEnabled(not running)
@@ -441,8 +479,43 @@ class MainWindow(QMainWindow):
     def _busy(self) -> bool:
         return self.process is not None and self.process.state() != QProcess.NotRunning
 
+    def _max_long_side_value(self) -> int:
+        data = self.max_long_side.currentData()
+        try:
+            return int(data)
+        except (TypeError, ValueError):
+            return 720
+
     def _append(self, text: str) -> None:
         self.log.appendPlainText(text)
+        self._write_log_line(text)
+
+    def _open_run_log(self) -> None:
+        LOGS.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self._log_path = LOGS / f"chronofuse_{stamp}.log"
+        started = datetime.now().isoformat(timespec="seconds")
+        header = (
+            f"ChronoFuse run started {started}\n"
+            f"queue={len(self._queue)} chunk_size={self.chunk.currentText()} "
+            f"max_long_side={self._max_long_side_value()}"
+        )
+        try:
+            self._log_path.write_text(header + "\n", encoding="utf-8")
+        except OSError as exc:
+            self._log_path = None
+            self.log.appendPlainText(f"ログファイルを作成できませんでした: {exc}")
+            return
+        self._append(f"ログファイル: {self._log_path}")
+
+    def _write_log_line(self, text: str) -> None:
+        if self._log_path is None:
+            return
+        try:
+            with self._log_path.open("a", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+        except OSError:
+            self._log_path = None
 
     def _refresh_output_enabled(self) -> None:
         self.output_label.setEnabled(self.fixed_dir.isChecked())

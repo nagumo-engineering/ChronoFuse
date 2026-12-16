@@ -72,15 +72,21 @@ def require_ffmpeg() -> tuple[Path, Path]:
 
 
 def fit_long_side(width: int, height: int, max_long_side: int) -> tuple[int, int, bool]:
-    """Shrink so the long side is at most ``max_long_side``. Both sides stay even and >= 64."""
+    """Shrink so the long side is at most ``max_long_side``. Both sides stay even and >= 64.
+
+    When ``max_long_side`` is ``0`` or negative, skip the long-side cap and keep the
+    source resolution (aside from the even / minimum-size snap).
+    """
     if width < 1 or height < 1:
         raise ValueError(f"Invalid frame size {width}x{height}.")
-    long_side = max(width, height)
-    resized = long_side > max_long_side
-    if resized:
-        scale = max_long_side / long_side
-        width = int(width * scale)
-        height = int(height * scale)
+    resized = False
+    if max_long_side > 0:
+        long_side = max(width, height)
+        resized = long_side > max_long_side
+        if resized:
+            scale = max_long_side / long_side
+            width = int(width * scale)
+            height = int(height * scale)
     width = max(64, width // 2 * 2)
     height = max(64, height // 2 * 2)
     return width, height, resized

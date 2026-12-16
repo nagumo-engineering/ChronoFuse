@@ -23,6 +23,9 @@ set "WEIGHT_NAME=realbasicvsr_c64b20_1x30x8_lr5e-5_150k_reds_20211104-52f77c2c.p
 set "WEIGHT_URL=https://download.openmmlab.com/mmediting/restorers/real_basicvsr/%WEIGHT_NAME%"
 set "WEIGHT_SHA256=52F77C2C835AAA3FE675B3959B2F85010A6C6F63F77F7E279394646E55A4E376"
 set "TORCH_INDEX=https://download.pytorch.org/whl/cu121"
+set "FFMPEG_DIR=%ROOT%third_party\ffmpeg"
+set "FFMPEG_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+set "FFMPEG_FALLBACK_URL=https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 set "PYTHON=%RUNTIME%\python.exe"
 set "PYTHONNOUSERSITE=1"
 set "PIP_DISABLE_PIP_VERSION_CHECK=1"
@@ -38,7 +41,7 @@ if errorlevel 1 (
 if not exist "%RUNTIME%" mkdir "%RUNTIME%"
 if not exist "%WHEELHOUSE%" mkdir "%WHEELHOUSE%"
 if not exist "%MODELS%" mkdir "%MODELS%"
-if not exist "%ROOT%third_party\ffmpeg" mkdir "%ROOT%third_party\ffmpeg"
+if not exist "%FFMPEG_DIR%" mkdir "%FFMPEG_DIR%"
 if not exist "%ROOT%app\gui" mkdir "%ROOT%app\gui"
 if not exist "%ROOT%app\worker" mkdir "%ROOT%app\worker"
 if not exist "%ROOT%jobs" mkdir "%ROOT%jobs"
@@ -51,6 +54,8 @@ if errorlevel 1 exit /b 1
 call :ensure_packages
 if errorlevel 1 exit /b 1
 call :ensure_weight
+if errorlevel 1 exit /b 1
+call :ensure_ffmpeg
 if errorlevel 1 exit /b 1
 call :verify_stack
 if errorlevel 1 exit /b 1
@@ -149,8 +154,76 @@ if errorlevel 1 (
 move /y "%WEIGHT_PART%" "%WEIGHT%" >nul
 exit /b 0
 
+:ensure_ffmpeg
+if exist "%FFMPEG_DIR%\ffmpeg.exe" (
+    echo [ChronoFuse] ffmpeg already present.
+    exit /b 0
+)
+echo [ChronoFuse] Downloading ffmpeg for Windows
+set "FFMPEG_ZIP=%WHEELHOUSE%\ffmpeg-win64.zip.partial"
+set "FFMPEG_EXTRACT=%WHEELHOUSE%\ffmpeg-extract"
+set "FFMPEG_PS1=%WHEELHOUSE%\install-ffmpeg.ps1"
+> "%FFMPEG_PS1%" (
+echo $ErrorActionPreference = 'Stop'
+echo $dest = $env:FFMPEG_DIR
+echo $zip = $env:FFMPEG_ZIP
+echo $extract = $env:FFMPEG_EXTRACT
+echo $urls = @^($env:FFMPEG_URL, $env:FFMPEG_FALLBACK_URL^)
+echo if ^(Test-Path -LiteralPath $zip^) { Remove-Item -LiteralPath $zip -Force }
+echo if ^(Test-Path -LiteralPath $extract^) { Remove-Item -LiteralPath $extract -Recurse -Force }
+echo $downloaded = $false
+echo $lastError = $null
+echo foreach ^($url in $urls^) {
+echo   try {
+echo     Write-Host ^("[ChronoFuse] Fetching " + $url^)
+echo     Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+echo     $downloaded = $true
+echo     break
+echo   } catch {
+echo     $lastError = $_
+echo     Write-Host ^("[ChronoFuse] Download failed: " + $_.Exception.Message^)
+echo     if ^(Test-Path -LiteralPath $zip^) { Remove-Item -LiteralPath $zip -Force }
+echo   }
+echo }
+echo if ^(-not $downloaded^) {
+echo   throw ^("Could not download ffmpeg. Last error: $lastError"^)
+echo }
+echo New-Item -ItemType Directory -Force -Path $extract ^| Out-Null
+echo Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+echo $ffmpeg = Get-ChildItem -LiteralPath $extract -Filter 'ffmpeg.exe' -Recurse -File ^| Select-Object -First 1
+echo $ffprobe = Get-ChildItem -LiteralPath $extract -Filter 'ffprobe.exe' -Recurse -File ^| Select-Object -First 1
+echo if ^(-not $ffmpeg -or -not $ffprobe^) { throw 'The zip did not contain ffmpeg.exe and ffprobe.exe.' }
+echo New-Item -ItemType Directory -Force -Path $dest ^| Out-Null
+echo Copy-Item -LiteralPath $ffmpeg.FullName -Destination ^(Join-Path $dest 'ffmpeg.exe'^) -Force
+echo Copy-Item -LiteralPath $ffprobe.FullName -Destination ^(Join-Path $dest 'ffprobe.exe'^) -Force
+echo Remove-Item -LiteralPath $extract -Recurse -Force
+echo Remove-Item -LiteralPath $zip -Force
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%FFMPEG_PS1%"
+set "FFMPEG_PS_ERROR=%ERRORLEVEL%"
+del /f /q "%FFMPEG_PS1%" >nul 2>&1
+if not "%FFMPEG_PS_ERROR%"=="0" (
+    echo [ChronoFuse] Failed to download or install ffmpeg.
+    echo [ChronoFuse] Check your network, then run setup.bat again.
+    echo [ChronoFuse] Or place ffmpeg.exe and ffprobe.exe in:
+    echo [ChronoFuse]   %FFMPEG_DIR%
+    if exist "%FFMPEG_ZIP%" del /f /q "%FFMPEG_ZIP%" >nul 2>&1
+    if exist "%FFMPEG_EXTRACT%" rd /s /q "%FFMPEG_EXTRACT%" >nul 2>&1
+    exit /b 1
+)
+if not exist "%FFMPEG_DIR%\ffmpeg.exe" (
+    echo [ChronoFuse] ffmpeg.exe is missing after install.
+    exit /b 1
+)
+if not exist "%FFMPEG_DIR%\ffprobe.exe" (
+    echo [ChronoFuse] ffprobe.exe is missing after install.
+    exit /b 1
+)
+echo [ChronoFuse] ffmpeg installed to third_party\ffmpeg\
+exit /b 0
+
 :verify_stack
-echo [ChronoFuse] Checking imports, CUDA, and checkpoint keys
+echo [ChronoFuse] Checking imports, CUDA, checkpoint keys, and ffmpeg
 "%PYTHON%" -c "import torch; raise SystemExit(0 if torch.cuda.is_available() else 1)"
 if errorlevel 1 (
     echo [ChronoFuse] PyTorch is installed, but CUDA is not available.
@@ -160,6 +233,14 @@ if errorlevel 1 (
 "%PYTHON%" -m vendor.realbasicvsr "%MODELS%\%WEIGHT_NAME%"
 if errorlevel 1 (
     echo [ChronoFuse] Import or checkpoint check failed.
+    exit /b 1
+)
+if not exist "%FFMPEG_DIR%\ffmpeg.exe" (
+    echo [ChronoFuse] ffmpeg.exe was not found under third_party\ffmpeg.
+    exit /b 1
+)
+if not exist "%FFMPEG_DIR%\ffprobe.exe" (
+    echo [ChronoFuse] ffprobe.exe was not found under third_party\ffmpeg.
     exit /b 1
 )
 exit /b 0

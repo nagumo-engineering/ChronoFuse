@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,22 @@ OVERLAP = 2
 
 def emit(kind: str, message: str) -> None:
     print(f"{kind}: {message}", flush=True)
+
+
+def format_eta(seconds: float) -> str:
+    """Human-readable remaining-time label for STATUS lines."""
+    total = max(0, int(round(seconds)))
+    if total < 60:
+        return f"残り約 {total}秒"
+    minutes, secs = divmod(total, 60)
+    if minutes < 60:
+        if secs == 0:
+            return f"残り約 {minutes}分"
+        return f"残り約 {minutes}分{secs}秒"
+    hours, minutes = divmod(minutes, 60)
+    if minutes == 0:
+        return f"残り約 {hours}時間"
+    return f"残り約 {hours}時間{minutes}分"
 
 
 def restore_video(
@@ -56,6 +73,11 @@ def restore_video(
             f"長辺 {max(info.display_width, info.display_height)}px を "
             f"{max(info.model_width, info.model_height)}px に縮小します",
         )
+    elif max_long_side <= 0:
+        emit(
+            "STATUS",
+            f"解像度制限なし（{info.model_width}x{info.model_height}）で処理します",
+        )
     use_nvenc, nvenc_reason = nvenc_available(ffmpeg)
     if not use_nvenc and nvenc_reason:
         print(nvenc_reason, file=sys.stderr, flush=True)
@@ -66,7 +88,8 @@ def restore_video(
     model = RealBasicVSRNet().cuda().eval()
     load_generator_weights(model, weight_path)
     torch.backends.cudnn.benchmark = True
-    emit("STATUS", "NVENCエンコード中" if use_nvenc else "x264エンコード中")
+    encode_label = "NVENCエンコード中" if use_nvenc else "x264エンコード中"
+    emit("STATUS", encode_label)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     decoder = open_decoder(info)
@@ -76,7 +99,9 @@ def restore_video(
     try:
         reader = FrameReader(decoder, info)
         plan = chunk_plan(info.frame_count, chunk_size, overlap)
-        for start, end, keep_from, keep_count in plan:
+        chunk_times: list[float] = []
+        for index, (start, end, keep_from, keep_count) in enumerate(plan):
+            chunk_started = time.perf_counter()
             try:
                 window = reader.take(start, end)
             except EOFError as exc:
@@ -88,6 +113,11 @@ def restore_video(
             _write_frames(encoder, kept)
             written += int(kept.shape[0])
             reader.release_before(max(0, (start + keep_from + keep_count) - overlap))
+            chunk_times.append(time.perf_counter() - chunk_started)
+            remaining_chunks = len(plan) - (index + 1)
+            if remaining_chunks > 0 and chunk_times:
+                average = sum(chunk_times) / len(chunk_times)
+                emit("STATUS", f"{encode_label}（{format_eta(average * remaining_chunks)}）")
             emit("PROGRESS", f"{written}/{info.frame_count}")
             if encoder.process.poll() not in (None, 0):
                 raise RuntimeError("エンコードが止まりました。 " + encoder.stderr_text())
@@ -102,7 +132,7 @@ def restore_video(
     except torch.cuda.OutOfMemoryError as exc:
         raise RuntimeError(
             "CUDA のメモリが不足しました。チャンクを 2 にするか、"
-            "より短い辺の動画で試してください。 "
+            "入力上限解像度を下げるか、より短い辺の動画で試してください。 "
             f"{exc}"
         ) from exc
     finally:
