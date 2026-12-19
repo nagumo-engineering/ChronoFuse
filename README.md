@@ -111,3 +111,9 @@ VRAM が足りないときはチャンクを小さくしてください。
 | NumPy | BSD |
 
 配布・改変時は、同梱または自動取得する第三者コンポーネントのライセンス条件も確認してください。
+
+## 開発元・お問い合わせ / Author & Contact
+
+- Developer / Operator: 南雲技研 / Nagumo Engineering
+- Website: https://nagumo-engineering.com/
+- Contact: mail@nagumo-engineering.com
